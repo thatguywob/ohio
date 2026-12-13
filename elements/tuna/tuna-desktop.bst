@@ -8,6 +8,10 @@
 # - 0001 hides the app grid while search is active so grid icons and labels
 #   never overlap or intercept search results (tuna-os/ohio#154). Drop once
 #   tuna-os/tuna-desktop ships the fix.
+# - 0002 routes org.gtk.Notifications app.* actions to non-unique callers
+#   by unique bus name and ignores departed non-unique senders instead of
+#   D-Bus activating a closed instance (tuna-os/ohio#164). Drop once
+#   tuna-os/tuna-desktop ships this fix.
 kind: manual
 
 sources:

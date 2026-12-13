@@ -92,6 +92,10 @@ class BrandingSourceTests(unittest.TestCase):
     def test_blueshell_windows_and_launchers_carry_its_app_id(self):
         install = element("tuna/blueshell.bst")
         self.assertIn("Exec=ghostty --class=org.tunaos.blueshell ", install)
+        self.assertIn("--gtk-single-instance=true", install)
+        self.assertIn("DBusActivatable=true", install)
+        self.assertIn("org.tunaos.blueshell.service", install)
+        self.assertIn("app-org.tunaos.blueshell.service", install)
         self.assertIn("'Open in Blueshell'", install)
         self.assertIn("NoDisplay=true", install)
         self.assertIn("rm -f \"%{install-root}%{datadir}\"/icons/hicolor/*/apps/com.mitchellh.ghostty.*",

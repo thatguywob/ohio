@@ -345,13 +345,40 @@ config:
     # One terminal, named Blueshell everywhere. Blueshell's own desktop file
     # is the launcher; --class gives its windows the app id
     # org.tunaos.blueshell, so the dock matches them to it (the binary's
-    # built-in id is Ghostty's). Ghostty's desktop file stays for windows
-    # started without --class, hidden and named Blueshell. Ghostty's icon is
-    # not licensed to Blueshell, so it is not installed; Blueshell's is.
+    # built-in id is Ghostty's). Run the desktop launcher in single-instance
+    # mode with D-Bus activation and an --initial-window=false service so
+    # notification actions (`app.present-surface`) reach the active window
+    # without ServiceUnknown and closed windows do not spawn a new window.
+    # Ghostty's desktop file stays for windows started without --class, hidden
+    # and named Blueshell. Ghostty's icon is not licensed to Blueshell, so it
+    # is not installed; Blueshell's is.
     - |
       apps="%{install-root}%{datadir}/applications"
-      sed 's|^Exec=ghostty |Exec=ghostty --class=org.tunaos.blueshell |' \
+      sed -e 's|^Exec=ghostty |Exec=ghostty --class=org.tunaos.blueshell |' \
+        -e 's|^Exec=ghostty$|Exec=ghostty --class=org.tunaos.blueshell --gtk-single-instance=true|' \
+        -e 's|--gtk-single-instance=false|--gtk-single-instance=true|g' \
+        -e 's|^DBusActivatable=false$|DBusActivatable=true|' \
         flatpak/org.tunaos.blueshell.desktop > "$apps/org.tunaos.blueshell.desktop"
+      dbus_services="%{install-root}%{datadir}/dbus-1/services"
+      systemd_user="%{install-root}%{indep-libdir}/systemd/user"
+      install -d "$dbus_services" "$systemd_user"
+      if [ -f "%{install-root}%{datadir}/systemd/user/app-com.mitchellh.ghostty.service" ]; then
+        mv "%{install-root}%{datadir}/systemd/user/app-com.mitchellh.ghostty.service" \
+          "$systemd_user/app-com.mitchellh.ghostty.service"
+        rmdir --ignore-fail-on-non-empty "%{install-root}%{datadir}/systemd/user" "%{install-root}%{datadir}/systemd" 2>/dev/null || true
+      fi
+      if [ -f "$dbus_services/com.mitchellh.ghostty.service" ] && [ ! -f "$dbus_services/org.tunaos.blueshell.service" ]; then
+        sed -e 's|^Name=com\.mitchellh\.ghostty$|Name=org.tunaos.blueshell|' \
+          -e 's|^SystemdService=app-com\.mitchellh\.ghostty\.service$|SystemdService=app-org.tunaos.blueshell.service|' \
+          -e 's|^Exec=\(.*\)ghostty |Exec=\1ghostty --class=org.tunaos.blueshell |' \
+          "$dbus_services/com.mitchellh.ghostty.service" > "$dbus_services/org.tunaos.blueshell.service"
+      fi
+      if [ -f "$systemd_user/app-com.mitchellh.ghostty.service" ] && [ ! -f "$systemd_user/app-org.tunaos.blueshell.service" ]; then
+        sed -e 's|^Description=Ghostty$|Description=Blueshell|' \
+          -e 's|^BusName=com\.mitchellh\.ghostty$|BusName=org.tunaos.blueshell|' \
+          -e 's|^ExecStart=\(.*\)ghostty |ExecStart=\1ghostty --class=org.tunaos.blueshell |' \
+          "$systemd_user/app-com.mitchellh.ghostty.service" > "$systemd_user/app-org.tunaos.blueshell.service"
+      fi
       sed -i -e 's|^Name=Ghostty$|Name=Blueshell|' \
         -e 's|^Icon=com.mitchellh.ghostty$|Icon=org.tunaos.blueshell|' \
         -e '/^X-KDE-Shortcuts=/d' \

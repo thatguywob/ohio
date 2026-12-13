@@ -1,0 +1,386 @@
+From 1f46524349e62cf380307c793c1d06dbc0b321c3 Mon Sep 17 00:00:00 2001
+From: unknown <unknown@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 14:58:36 +0000
+Subject: [PATCH] fix(notifications): route non-unique senders and ignore
+ closed instances
+
+When a G_APPLICATION_NON_UNIQUE process (such as ghostty -e or
+--gtk-single-instance=false) sends a notification through
+org.gtk.Notifications, it shares the app's application_id without owning
+the well-known bus name. Recording the non-portal sender's unique D-Bus
+name lets ActivateAction reach the originating window even when multiple
+instances are open, and recognizes NameHasNoOwner / ServiceUnknown when
+that instance has closed instead of falling back to D-Bus activation.
+
+Upstream-Status: Pending [tuna-os/ohio#164]
+Exit: Drop when tuna-os/tuna-desktop ships this fix.
+---
+ crates/shell-host/src/gtk_notifications.rs |  95 +++++++++++-
+ crates/shell-host/src/intake.rs            | 164 +++++++++++++++++++++
+ crates/shell-host/src/notifications.rs     |   7 +
+ 3 files changed, 264 insertions(+), 2 deletions(-)
+
+diff --git a/crates/shell-host/src/gtk_notifications.rs b/crates/shell-host/src/gtk_notifications.rs
+index 609b7f6..ec3d9bf 100644
+--- a/crates/shell-host/src/gtk_notifications.rs
++++ b/crates/shell-host/src/gtk_notifications.rs
+@@ -300,6 +300,7 @@ pub fn incoming(
+             default_action: string(notification, "default-action"),
+             default_target: target(notification, "default-action-target"),
+             buttons,
++            sender: None,
+         }),
+     }
+ }
+@@ -364,6 +365,55 @@ pub fn platform_data(token: Option<&str>, startup_id: bool) -> HashMap<String, O
+     data
+ }
+ 
++/// Whether `caller` currently owns `name` on the bus.
++async fn caller_owns(dbus: &zbus::fdo::DBusProxy<'_>, caller: &str, name: &str) -> bool {
++    let Ok(bus_name) = zbus::names::BusName::try_from(name) else {
++        return false;
++    };
++    dbus.get_name_owner(bus_name)
++        .await
++        .is_ok_and(|owner| owner.as_str() == caller)
++}
++
++/// Unique bus name of a caller acting as its own non-unique
++/// `GApplication` instance (`G_APPLICATION_NON_UNIQUE`), or `None` when
++/// the caller owns `app_id` or is a desktop portal proxy.
++async fn non_unique_sender(
++    conn: &zbus::Connection,
++    header: &zbus::message::Header<'_>,
++    app_id: &str,
++) -> Option<String> {
++    let caller = header.sender()?.as_str().to_owned();
++    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
++    for name in [
++        app_id,
++        "org.freedesktop.impl.portal.desktop.gnome",
++        "org.freedesktop.portal.Desktop",
++    ] {
++        if caller_owns(&dbus, &caller, name).await {
++            return None;
++        }
++    }
++    Some(caller)
++}
++
++/// Whether a D-Bus call to a recorded unique bus name failed because
++/// that connection has already closed.
++fn is_departed_unique_name(err: &zbus::Error) -> bool {
++    match err {
++        zbus::Error::FDO(fdo) => matches!(
++            &**fdo,
++            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
++        ),
++        zbus::Error::MethodError(name, _, _) => matches!(
++            name.as_str(),
++            "org.freedesktop.DBus.Error.ServiceUnknown"
++                | "org.freedesktop.DBus.Error.NameHasNoOwner"
++        ),
++        _ => false,
++    }
++}
++
+ /// Carry out `activation` of `origin`'s notification on `conn`, off the
+ /// caller's thread: activating an app may D-Bus start it. Returns
+ /// whether the shell should open the app.
+@@ -376,13 +426,31 @@ pub fn activate(
+     match activation {
+         GtkActivation::OpenApp => true,
+         GtkActivation::AppAction { name, target } => {
+-            let (conn, app_id) = (conn.clone(), origin.app_id.clone());
++            let (conn, app_id, sender) = (
++                conn.clone(),
++                origin.app_id.clone(),
++                origin.sender.clone(),
++            );
+             let path = object_path(&app_id);
+             let _ = std::thread::Builder::new()
+                 .name("tuna-notification-action".into())
+                 .spawn(move || {
+                     let params: Vec<OwnedVariant> = target.into_iter().collect();
+                     let platform = platform_data(token.as_deref(), true);
++                    if let Some(sender) = sender {
++                        let args = (name.clone(), params.clone(), platform.clone());
++                        match zbus::block_on(conn.call_method(
++                            Some(sender.as_str()),
++                            path.as_str(),
++                            Some(APPLICATION_INTERFACE),
++                            "ActivateAction",
++                            &args,
++                        )) {
++                            Ok(_) => return,
++                            Err(err) if is_departed_unique_name(&err) => return,
++                            Err(_) => {}
++                        }
++                    }
+                     if let Err(e) = zbus::block_on(conn.call_method(
+                         Some(app_id.as_str()),
+                         path.as_str(),
+@@ -453,9 +521,16 @@ impl GtkNotifications {
+         app_id: String,
+         id: String,
+         notification: HashMap<String, OwnedVariant>,
++        #[zbus(header)] header: zbus::message::Header<'_>,
++        #[zbus(connection)] conn: &zbus::Connection,
+     ) -> Result<(), GtkNotificationError> {
+         let (center, lookup) = (self.center.clone(), self.lookup.clone());
+         let invalid = format!("The app by ID \"{app_id}\" could not be found");
++        let sender = if app_id_is_valid(&app_id) {
++            non_unique_sender(conn, &header, &app_id).await
++        } else {
++            None
++        };
+         let file = move || -> bool {
+             if !app_id_is_valid(&app_id) {
+                 return false;
+@@ -463,7 +538,10 @@ impl GtkNotifications {
+             let Some(app) = lookup(&app_id) else {
+                 return false;
+             };
+-            let incoming = incoming(&app_id, &id, &app, &notification);
++            let mut incoming = incoming(&app_id, &id, &app, &notification);
++            if let Some(gtk) = incoming.gtk.as_mut() {
++                gtk.sender = sender;
++            }
+             if let Ok(mut center) = center.lock() {
+                 if let Some(old) = center.gtk_notification(&app_id, &id) {
+                     center.remove(old);
+@@ -711,4 +789,17 @@ mod tests {
+             assert_eq!(Variant::from(back), target);
+         }
+     }
++
++    #[test]
++    fn departed_unique_name_recognizes_missing_owner_errors() {
++        assert!(is_departed_unique_name(&zbus::Error::FDO(Box::new(
++            zbus::fdo::Error::NameHasNoOwner("gone".into()),
++        ))));
++        assert!(is_departed_unique_name(&zbus::Error::FDO(Box::new(
++            zbus::fdo::Error::ServiceUnknown("gone".into()),
++        ))));
++        assert!(!is_departed_unique_name(&zbus::Error::FDO(Box::new(
++            zbus::fdo::Error::UnknownObject("proxy".into()),
++        ))));
++    }
+ }
+diff --git a/crates/shell-host/src/intake.rs b/crates/shell-host/src/intake.rs
+index 6584514..e49fa31 100644
+--- a/crates/shell-host/src/intake.rs
++++ b/crates/shell-host/src/intake.rs
+@@ -1236,5 +1236,169 @@ mod tests {
+             drop(app);
+             let _ = daemon.kill();
+         }
++
++        #[test]
++        fn gtk_notifications_route_non_unique_instances_and_skip_closed_senders() {
++            use crate::gtk_notifications::{
++                SourceApp, GTK_NOTIFICATIONS_NAME, GTK_NOTIFICATIONS_PATH,
++            };
++            use std::collections::HashMap;
++            use zbus::{OwnedVariant, Variant};
++
++            let Some((address, mut daemon)) = private_bus() else {
++                eprintln!("SKIP live notification test: no usable dbus-daemon on PATH");
++                return;
++            };
++            let center = shared_center();
++            let mut bus = NotificationBus::new(center.clone());
++            bus.app_lookup(Arc::new(|app_id: &str| {
++                (app_id == "org.tunaos.blueshell").then(|| SourceApp {
++                    name: "Blueshell".into(),
++                    icon: Some("org.tunaos.blueshell".into()),
++                })
++            }));
++            let Some(bus) = owned_bus_with(bus, &address) else {
++                let _ = daemon.kill();
++                eprintln!("SKIP live notification test: private bus refused connections");
++                return;
++            };
++            let (calls_a, called_a) = std::sync::mpsc::channel();
++            let app_a = zbus::block_on(
++                zbus::connection::Builder::address(address.as_str())
++                    .serve_at("/org/tunaos/blueshell", StubApp { calls: calls_a })
++                    .build(),
++            )
++            .expect("first non-unique app connects");
++            let (calls_b, called_b) = std::sync::mpsc::channel();
++            let app_b = zbus::block_on(
++                zbus::connection::Builder::address(address.as_str())
++                    .serve_at("/org/tunaos/blueshell", StubApp { calls: calls_b })
++                    .build(),
++            )
++            .expect("second non-unique app connects");
++
++            let wrap = |v: Variant<'static>| Variant::Variant(Box::new(v)).try_to_owned().unwrap();
++            let notice = |body: &str, surface: u64| -> HashMap<String, OwnedVariant> {
++                let mut n = HashMap::new();
++                n.insert(
++                    "title".to_owned(),
++                    wrap(Variant::from("Command Finished".to_owned())),
++                );
++                n.insert("body".to_owned(), wrap(Variant::from(body.to_owned())));
++                n.insert(
++                    "default-action".to_owned(),
++                    wrap(Variant::from("app.present-surface".to_owned())),
++                );
++                n.insert(
++                    "default-action-target".to_owned(),
++                    wrap(Variant::U64(surface)),
++                );
++                n
++            };
++
++            let gtk_a = zbus::block_on(zbus::Proxy::new(
++                &app_a,
++                GTK_NOTIFICATIONS_NAME,
++                GTK_NOTIFICATIONS_PATH,
++                GTK_NOTIFICATIONS_NAME,
++            ))
++            .expect("proxy A");
++            let gtk_b = zbus::block_on(zbus::Proxy::new(
++                &app_b,
++                GTK_NOTIFICATIONS_NAME,
++                GTK_NOTIFICATIONS_PATH,
++                GTK_NOTIFICATIONS_NAME,
++            ))
++            .expect("proxy B");
++
++            zbus::block_on(gtk_a.call::<&str, _, ()>(
++                "AddNotification",
++                &("org.tunaos.blueshell", "n-a", notice("A", 101)),
++            ))
++            .expect("AddNotification A");
++            zbus::block_on(gtk_b.call::<&str, _, ()>(
++                "AddNotification",
++                &("org.tunaos.blueshell", "n-b", notice("B", 202)),
++            ))
++            .expect("AddNotification B");
++            zbus::block_on(gtk_b.call::<&str, _, ()>(
++                "AddNotification",
++                &("org.tunaos.blueshell", "n-b-closed", notice("B2", 303)),
++            ))
++            .expect("AddNotification B2");
++            drop(gtk_a);
++            drop(gtk_b);
++
++            let (id_a, id_b, id_b_closed) = {
++                let center = center.lock().unwrap();
++                (
++                    center
++                        .gtk_notification("org.tunaos.blueshell", "n-a")
++                        .unwrap() as u32,
++                    center
++                        .gtk_notification("org.tunaos.blueshell", "n-b")
++                        .unwrap() as u32,
++                    center
++                        .gtk_notification("org.tunaos.blueshell", "n-b-closed")
++                        .unwrap() as u32,
++                )
++            };
++
++            assert_eq!(
++                bus.invoke_action(id_a, "default"),
++                Ok(Invoked::Gtk {
++                    app_id: "org.tunaos.blueshell".into(),
++                    open_app: false,
++                })
++            );
++            let (name_a, params_a, _) = called_a
++                .recv_timeout(Duration::from_secs(10))
++                .expect("notification A reaches app A");
++            assert_eq!(name_a, "present-surface");
++            assert_eq!(u64::try_from(params_a[0].clone()).unwrap(), 101);
++            assert!(called_b.try_recv().is_err());
++
++            assert_eq!(
++                bus.invoke_action(id_b, "default"),
++                Ok(Invoked::Gtk {
++                    app_id: "org.tunaos.blueshell".into(),
++                    open_app: false,
++                })
++            );
++            let (name_b, params_b, _) = called_b
++                .recv_timeout(Duration::from_secs(10))
++                .expect("notification B reaches app B");
++            assert_eq!(name_b, "present-surface");
++            assert_eq!(u64::try_from(params_b[0].clone()).unwrap(), 202);
++            assert!(called_a.try_recv().is_err());
++
++            // Once the originating non-unique instance exits, clicking its
++            // leftover notification does not fall back to the well-known name.
++            let _ = zbus::block_on(app_b.close());
++            let (calls_owner, called_owner) = std::sync::mpsc::channel();
++            let owner = zbus::block_on(
++                zbus::connection::Builder::address(address.as_str())
++                    .name("org.tunaos.blueshell")
++                    .serve_at("/org/tunaos/blueshell", StubApp { calls: calls_owner })
++                    .build(),
++            )
++            .expect("well-known owner connects");
++
++            assert_eq!(
++                bus.invoke_action(id_b_closed, "default"),
++                Ok(Invoked::Gtk {
++                    app_id: "org.tunaos.blueshell".into(),
++                    open_app: false,
++                })
++            );
++            assert!(
++                called_owner.recv_timeout(Duration::from_millis(200)).is_err(),
++                "closed non-unique sender must not fall back to well-known name"
++            );
++
++            drop(owner);
++            drop(app_a);
++            let _ = daemon.kill();
++        }
+     }
+ }
+diff --git a/crates/shell-host/src/notifications.rs b/crates/shell-host/src/notifications.rs
+index dd574a8..cabadd8 100644
+--- a/crates/shell-host/src/notifications.rs
++++ b/crates/shell-host/src/notifications.rs
+@@ -121,6 +121,10 @@ pub struct GtkOrigin {
+     /// The buttons' actions, in order: button `n` is action key
+     /// [`gtk_button_key`]`(n)`.
+     pub buttons: Vec<GtkButton>,
++    /// Unique D-Bus name of a non-unique caller (`G_APPLICATION_NON_UNIQUE`)
++    /// that did not own `app_id` and was not a portal proxy. Transient:
++    /// unique bus names do not survive a session restart.
++    pub sender: Option<String>,
+ }
+ 
+ /// One `buttons` entry's action (its label is the action's label).
+@@ -505,6 +509,7 @@ fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
+             .map(str::to_owned),
+         default_target: target(item.get("default_target"))?,
+         buttons,
++        sender: None,
+     })
+ }
+ 
+@@ -1899,6 +1904,7 @@ mod tests {
+                     target: Some(vec![1, b's', 0, 0, 1, 0, 0, 0, b'x', 0]),
+                 },
+             ],
++            sender: None,
+         };
+         let id = c.deliver(Incoming {
+             app: "Notes".into(),
+@@ -2091,6 +2097,7 @@ mod tests {
+                 default_action: None,
+                 default_target: None,
+                 buttons: Vec::new(),
++                sender: None,
+             }),
+             ..Incoming::default()
+         });
+-- 
+2.39.5
+
