@@ -43,6 +43,17 @@ class TunaDesktopPatchTests(unittest.TestCase):
         ):
             self.assertIn(symbol, text)
 
+    def test_extension_migration_settles_before_watching_or_reloading(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        for symbol in (
+            "fn start_watching_and_reload(",
+            "fn should_reload_on_key(",
+            "fn apply_gnome_migration(",
+            "fn migration_ignores_bookkeeping_key_and_updates_list_before_flag(",
+            "fn migration_without_user_gnome_selection_preserves_image_defaults(",
+        ):
+            self.assertIn(symbol, text)
+
 
 if __name__ == "__main__":
     unittest.main()

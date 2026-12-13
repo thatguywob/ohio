@@ -8,6 +8,10 @@
 # - 0001 hides the app grid while search is active so grid icons and labels
 #   never overlap or intercept search results (tuna-os/ohio#154). Drop once
 #   tuna-os/tuna-desktop ships the fix.
+# - 0002 migrates GNOME's enabled-extensions before connecting the settings
+#   watch or calling reload() so migrated-off defaults never launch and fail
+#   with BrokenPipe (tuna-os/ohio#183). Drop once tuna-os/tuna-desktop ships
+#   the fix.
 kind: manual
 
 sources:
