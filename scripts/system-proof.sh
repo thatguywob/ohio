@@ -17,7 +17,9 @@
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
-#     (files/dconf/10-tuna-blur).
+#     (files/dconf/10-tuna-blur);
+#   - after autologin, Plymouth no longer blocks the system targets and
+#     Power Profiles answers over D-Bus.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -292,6 +294,59 @@ else
     else
         ok "seatd.service is not failed"
     fi
+fi
+
+echo "Post-login boot"
+# Post-login system targets, Plymouth release, and Power Profiles D-Bus activation (#152).
+wait_deadline=$(( $(date +%s) + 30 ))
+while :; do
+    sys_state=$(systemctl is-system-running 2>/dev/null || true)
+    multi_user=$(systemctl is-active multi-user.target 2>/dev/null || true)
+    graphical=$(systemctl is-active graphical.target 2>/dev/null || true)
+    plymouth_status=0
+    plymouth_jobs=$(systemctl list-jobs --no-legend plymouth-quit-wait.service 2>&1) || plymouth_status=$?
+    if [ "$multi_user" = active ] && [ "$graphical" = active ] \
+        && [ "$plymouth_status" -eq 0 ] && [ -z "$plymouth_jobs" ] \
+        && [ -n "$sys_state" ] && [ "$sys_state" != starting ] && [ "$sys_state" != initializing ]; then
+        break
+    fi
+    if [ "$(date +%s)" -ge "$wait_deadline" ]; then
+        break
+    fi
+    sleep 1
+done
+if [ "$multi_user" = active ]; then
+    ok "multi-user.target is active"
+else
+    fail "multi-user.target is $multi_user"
+fi
+if [ "$graphical" = active ]; then
+    ok "graphical.target is active"
+else
+    fail "graphical.target is $graphical"
+fi
+if [ "$plymouth_status" -ne 0 ]; then
+    fail "could not query plymouth-quit-wait.service jobs: $plymouth_jobs"
+elif [ -z "$plymouth_jobs" ]; then
+    ok "no plymouth-quit-wait.service job remains"
+else
+    fail "plymouth-quit-wait.service still queued: $plymouth_jobs"
+fi
+case "$sys_state" in
+    starting|initializing|"")
+        fail "system is still $sys_state: $(systemctl list-jobs --no-legend 2>/dev/null | head -5 | tr '\n' ';')"
+        ;;
+    *)
+        ok "system left starting state (is-system-running=$sys_state)"
+        ;;
+esac
+ppd_start=$(date +%s)
+if timeout 20 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+        --object-path /org/freedesktop/UPower/PowerProfiles \
+        --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+    ok "power-profiles-daemon answered over D-Bus in $(( $(date +%s) - ppd_start )) s"
+else
+    fail "power-profiles-daemon did not answer org.freedesktop.UPower.PowerProfiles within 20 s"
 fi
 
 echo "${fails} failure(s)"

@@ -8,6 +8,8 @@
 # - 0001 hides the app grid while search is active so grid icons and labels
 #   never overlap or intercept search results (tuna-os/ohio#154). Drop once
 #   tuna-os/tuna-desktop ships the fix.
+# - 0002 registers the GDM session before waiting for the shell so Plymouth
+#   can quit promptly after autologin (tuna-os/ohio#152).
 kind: manual
 
 sources:

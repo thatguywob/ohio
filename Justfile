@@ -143,7 +143,7 @@ update-sources *FLAGS:
 validate:
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging scripts.test_plymouth_gdm_handoff
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
@@ -877,8 +877,10 @@ boot-test: _ensure-bcvk
     # Check services
     echo "==> Checking critical services..."
     CHECKS=(
+        "multi-user.target:systemctl is-active multi-user.target"
         "graphical.target:systemctl is-active graphical.target"
         "gdm:systemctl is-active gdm"
+        "power-profiles:timeout 20 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles --object-path /org/freedesktop/UPower/PowerProfiles --method org.freedesktop.DBus.Peer.Ping"
         "bootc:bootc status"
         "no-zram:test ! -e /sys/block/zram0"
     )
@@ -896,6 +898,24 @@ boot-test: _ensure-bcvk
             FAIL=$((FAIL + 1))
         fi
     done
+
+    if PLYMOUTH_JOBS=$($SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- systemctl list-jobs --no-legend plymouth-quit-wait.service 2>/dev/null) \
+        && [ -z "$PLYMOUTH_JOBS" ]; then
+        echo "  ✓ no-plymouth-wait"
+        PASS=$((PASS + 1))
+    else
+        echo "  ✗ no-plymouth-wait" >&2
+        FAIL=$((FAIL + 1))
+    fi
+
+    SYS_STATE=$($SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- systemctl is-system-running 2>/dev/null || true)
+    if [ -n "$SYS_STATE" ] && [ "$SYS_STATE" != "starting" ] && [ "$SYS_STATE" != "initializing" ]; then
+        echo "  ✓ not-starting (${SYS_STATE})"
+        PASS=$((PASS + 1))
+    else
+        echo "  ✗ not-starting (${SYS_STATE:-unknown})" >&2
+        FAIL=$((FAIL + 1))
+    fi
 
     echo ""
     if [ $FAIL -eq 0 ]; then
