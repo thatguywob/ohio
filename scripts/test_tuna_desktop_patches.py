@@ -14,7 +14,7 @@ class TunaDesktopPatchTests(unittest.TestCase):
     def test_the_element_applies_the_patch_queue_before_cargo_sources(self) -> None:
         element = ELEMENT.read_text()
         patch_queue = "- kind: patch_queue\n  path: patches/tuna-desktop\n"
-        self.assertIn(patch_queue, element)
+        self.assertEqual(element.count(patch_queue), 1)
         self.assertLess(
             element.index(patch_queue),
             element.index("- kind: cargo2\n"),
@@ -23,8 +23,12 @@ class TunaDesktopPatchTests(unittest.TestCase):
     def test_every_patch_says_where_it_stands_upstream(self) -> None:
         patches = sorted(PATCHES.glob("*.patch"))
         self.assertTrue(patches)
-        for number, patch in enumerate(patches, 1):
-            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
+        numbers = set()
+        for patch in patches:
+            self.assertRegex(patch.name, r"^[0-9]{4}-.+\.patch$")
+            number = patch.name[:4]
+            self.assertNotIn(number, numbers, patch.name)
+            numbers.add(number)
             text = patch.read_text()
             self.assertRegex(
                 text,

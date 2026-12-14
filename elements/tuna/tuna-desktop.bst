@@ -8,6 +8,8 @@
 # - 0001 hides the app grid while search is active so grid icons and labels
 #   never overlap or intercept search results (tuna-os/ohio#154). Drop once
 #   tuna-os/tuna-desktop ships the fix.
+# - 0003 replays dimming after the owned connector resumes scanout
+#   (tuna-os/ohio#191). Drop once tuna-os/tuna-desktop ships the fix.
 kind: manual
 
 sources:
@@ -2812,8 +2814,6 @@ sources:
     name: zune-jpeg
     version: 0.5.15
     sha: 27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296
-- kind: patch_queue
-  path: patches/tuna-desktop
 
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
