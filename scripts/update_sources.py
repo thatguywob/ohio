@@ -194,6 +194,11 @@ PINNED = {
     "tuna/gnome-control-center.bst": "the release gnome-build-meta's core/gnome-control-center.bst "
                                      "builds, plus a patch queue: rebase the patches and move it "
                                      "with each junction bump",
+    # Override of gnome-build-meta's core/gnome-initial-setup.bst (see the
+    # element's header): the AI Assistant page patch on the same 51.1 release.
+    "tuna/gnome-initial-setup.bst": "the release gnome-build-meta's core/gnome-initial-setup.bst "
+                                    "builds, plus a patch queue: rebase the patch and move it "
+                                    "with each junction bump",
     "tuna/bazaar.bst": "the curated page's banner is the albacore wallpaper tuna/branding.bst "
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "

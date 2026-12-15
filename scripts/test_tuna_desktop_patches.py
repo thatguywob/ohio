@@ -2,7 +2,8 @@
 """Tuna Desktop patches carried by Ohio (tuna/tuna-desktop.bst).
 
 The patches/tuna-desktop/ directory and the element's patch_queue source
-must be added and removed together.
+come and go together. Carried patches must have unique, consecutive
+numbers and document their upstream status and when to drop them.
 """
 
 from pathlib import Path
@@ -22,7 +23,7 @@ class TunaDesktopPatchTests(unittest.TestCase):
     def test_the_patch_queue_exists_exactly_when_patches_do(self) -> None:
         element = ELEMENT.read_text()
         if self.patches():
-            self.assertIn(PATCH_QUEUE, element)
+            self.assertEqual(element.count(PATCH_QUEUE), 1)
             self.assertLess(element.index(PATCH_QUEUE), element.index("- kind: cargo2\n"))
         else:
             self.assertNotIn("patches/tuna-desktop", element)
@@ -37,6 +38,17 @@ class TunaDesktopPatchTests(unittest.TestCase):
                 patch.name,
             )
             self.assertRegex(text, r"\nExit: ", patch.name)
+
+    def test_extension_migration_settles_before_watching_or_reloading(self) -> None:
+        text = "".join(p.read_text() for p in self.patches())
+        for symbol in (
+            "fn start_watching_and_reload(",
+            "fn should_reload_on_key(",
+            "fn apply_gnome_migration(",
+            "fn migration_ignores_bookkeeping_key_and_updates_list_before_flag(",
+            "fn migration_without_user_gnome_selection_preserves_image_defaults(",
+        ):
+            self.assertIn(symbol, text)
 
 
 if __name__ == "__main__":

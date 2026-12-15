@@ -4,10 +4,16 @@
 # Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
 # package recipe, packaging/arch/PKGBUILD `package()`.
 #
-# Patch 0001 routes org.gtk.Notifications app.* actions to the originating
-# non-unique caller by its unique bus name and ignores departed senders
-# instead of D-Bus activating a closed instance (tuna-os/ohio#164).
-# Drop once tuna-os/tuna-desktop ships this fix.
+# Ohio carries patches in patches/tuna-desktop/:
+# - 0001 migrates GNOME's enabled-extensions before connecting the settings
+#   watch or calling reload() so migrated-off defaults never launch and fail
+#   with BrokenPipe (tuna-os/ohio#183).
+# - 0002 replays dimming after the owned connector resumes scanout
+#   (tuna-os/ohio#191).
+# - 0003 routes org.gtk.Notifications app.* actions to the originating
+#   non-unique caller by its unique bus name and ignores departed senders
+#   instead of D-Bus activating a closed instance (tuna-os/ohio#164).
+# Drop each once tuna-os/tuna-desktop ships the fix.
 
 kind: manual
 
