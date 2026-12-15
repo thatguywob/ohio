@@ -146,6 +146,64 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertIn("tuna/gnome-keybinding-schemas.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
 
 
+class InitialSetupAiAssistantTests(unittest.TestCase):
+    """GNOME Initial Setup's AI Assistant page (tuna/gnome-initial-setup.bst, #240)."""
+
+    ELEMENT = ROOT / "elements/tuna/gnome-initial-setup.bst"
+    PATCHES = ROOT / "patches/gnome-initial-setup"
+
+    def patch_text(self) -> str:
+        return "".join(p.read_text() for p in sorted(self.PATCHES.glob("*.patch")))
+
+    def test_the_junction_replaces_gnome_build_metas_element(self) -> None:
+        junction = (ROOT / "elements/gnome-build-meta.bst").read_text()
+        self.assertIn("    core/gnome-initial-setup.bst: tuna/gnome-initial-setup.bst\n", junction)
+        element = self.ELEMENT.read_text()
+        self.assertRegex(element, r"url: gnome_downloads:gnome-initial-setup/\d+/gnome-initial-setup-\d+\.\d+\.tar\.xz")
+        self.assertIn("- kind: patch_queue\n  path: patches/gnome-initial-setup\n", element)
+
+    def test_every_patch_says_where_it_stands_upstream(self) -> None:
+        patches = sorted(self.PATCHES.glob("*.patch"))
+        self.assertTrue(patches)
+        for number, patch in enumerate(patches, 1):
+            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
+            self.assertRegex(patch.read_text(), r"\nUpstream-Status: (Submitted|Pending|Inappropriate|Accepted|Backport)", patch.name)
+
+    def test_default_agent_stays_empty_unless_the_person_chooses(self) -> None:
+        # Nothing in the image gives default-agent a value.
+        for path in list((ROOT / "files").rglob("*")) + list((ROOT / "elements").rglob("*.bst")):
+            if path.is_file():
+                self.assertIsNone(re.search(r"default-agent\s*=\s*['\"]?[a-z]", path.read_text(errors="ignore")), path)
+        text = self.patch_text()
+        # None is chosen and the page is incomplete, so the button is Skip ...
+        self.assertIn('+  none_row = add_choice (page, page->apps_group, NULL, _("None")', text)
+        self.assertIn("+  gtk_check_button_set_active (GTK_CHECK_BUTTON (page->none_check), TRUE);", text)
+        self.assertIn("+  gis_page_set_complete (GIS_PAGE (page), FALSE);", text)
+        # ... and None (or Skip) puts the empty default back.
+        self.assertIn("+    g_settings_reset (page->shell_settings, DEFAULT_AGENT_KEY);", text)
+        # Written only where Tuna Desktop's schema has the key.
+        self.assertIn('+  if (schema == NULL || !g_settings_schema_has_key (schema, DEFAULT_AGENT_KEY))', text)
+
+    def test_the_page_is_first_login_only_and_needs_omp(self) -> None:
+        text = self.patch_text()
+        self.assertIn("+  PAGE (ai_assistant, FALSE),", text)
+        self.assertIn('+    if (!is_new_user && !g_strv_contains (existing_user_pages, page_data->page_id))', text)
+        self.assertIn("+  if (gis_driver_get_mode (driver) != GIS_DRIVER_MODE_EXISTING_USER ||", text)
+        self.assertIn('+  g_autofree char *omp = g_find_program_in_path ("omp");', text)
+        # Registry ids shared with Tuna Desktop and Compass.
+        for agent_id in ("agents", "claude-desktop", "codex-desktop", "antigravity", "omp", "claude",
+                         "codex", "gemini", "opencode", "copilot", "agy", "crush", "grok", "pi"):
+            self.assertIn(f'+  {{ "{agent_id}", ', text)
+        # The sign-in drives omp's RPC mode without a session or extensions.
+        self.assertIn('+                                           "--mode", "rpc",', text)
+        self.assertIn('+                                           "--no-session",', text)
+        self.assertIn('+                                           "--no-extensions",', text)
+
+    def test_the_live_user_is_not_offered_the_page(self) -> None:
+        installer = (ROOT / "elements/iso/installer.bst").read_text()
+        self.assertIn('echo yes >"$home/.config/gnome-initial-setup-ai-assistant-done"', installer)
+
+
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class OfficeSuitePreinstallTests(unittest.TestCase):
     """The TunaOS office suite ships as preinstalled Flatpaks (tuna/office-suite.bst)."""
