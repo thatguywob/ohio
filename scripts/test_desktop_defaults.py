@@ -78,6 +78,26 @@ class FlatpakPreinstallTests(unittest.TestCase):
         status, _ = self.run_condition(255)
         self.assertEqual(status, 255)
 
+    def test_archive_extraction_uses_a_locale_every_runtime_has(self) -> None:
+        # bsdtar in FlatPark's apply_extra inherits this service's locale
+        # (tuna-os/ohio#189); scope C.UTF-8 to the service, not the desktop.
+        dropin = CONDITION.with_name("archive-locale.conf")
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=LC_ALL=C.UTF-8"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("flatpak-preinstall.service.d/archive-locale.conf", element)
+
+
+    def test_system_helper_skips_revokefs_for_sandboxed_stores(self) -> None:
+        # Bazaar's sandboxed revokefs-fuse mount fails on the host and
+        # Flatpak falls back to a copying pull anyway (tuna-os/ohio#161).
+        dropin = ROOT / "files/service-overrides/flatpak-system-helper.service.d/no-revokefs.conf"
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=FLATPAK_DISABLE_REVOKEFS=1"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("/usr/lib/systemd/system/flatpak-system-helper.service.d/no-revokefs.conf", element)
 
 class DesktopDefaultsTests(unittest.TestCase):
     def enabled_extensions(self) -> list[str]:
@@ -144,6 +164,64 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertIn("gnome-build-meta.bst:core/gnome-shell.bst", element.split("depends:")[1].split("variables:")[0])
         self.assertNotIn("\ndepends:", element)
         self.assertIn("tuna/gnome-keybinding-schemas.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+
+
+class InitialSetupAiAssistantTests(unittest.TestCase):
+    """GNOME Initial Setup's AI Assistant page (tuna/gnome-initial-setup.bst, #240)."""
+
+    ELEMENT = ROOT / "elements/tuna/gnome-initial-setup.bst"
+    PATCHES = ROOT / "patches/gnome-initial-setup"
+
+    def patch_text(self) -> str:
+        return "".join(p.read_text() for p in sorted(self.PATCHES.glob("*.patch")))
+
+    def test_the_junction_replaces_gnome_build_metas_element(self) -> None:
+        junction = (ROOT / "elements/gnome-build-meta.bst").read_text()
+        self.assertIn("    core/gnome-initial-setup.bst: tuna/gnome-initial-setup.bst\n", junction)
+        element = self.ELEMENT.read_text()
+        self.assertRegex(element, r"url: gnome_downloads:gnome-initial-setup/\d+/gnome-initial-setup-\d+\.\d+\.tar\.xz")
+        self.assertIn("- kind: patch_queue\n  path: patches/gnome-initial-setup\n", element)
+
+    def test_every_patch_says_where_it_stands_upstream(self) -> None:
+        patches = sorted(self.PATCHES.glob("*.patch"))
+        self.assertTrue(patches)
+        for number, patch in enumerate(patches, 1):
+            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
+            self.assertRegex(patch.read_text(), r"\nUpstream-Status: (Submitted|Pending|Inappropriate|Accepted|Backport)", patch.name)
+
+    def test_default_agent_stays_empty_unless_the_person_chooses(self) -> None:
+        # Nothing in the image gives default-agent a value.
+        for path in list((ROOT / "files").rglob("*")) + list((ROOT / "elements").rglob("*.bst")):
+            if path.is_file():
+                self.assertIsNone(re.search(r"default-agent\s*=\s*['\"]?[a-z]", path.read_text(errors="ignore")), path)
+        text = self.patch_text()
+        # None is chosen and the page is incomplete, so the button is Skip ...
+        self.assertIn('+  none_row = add_choice (page, page->apps_group, NULL, _("None")', text)
+        self.assertIn("+  gtk_check_button_set_active (GTK_CHECK_BUTTON (page->none_check), TRUE);", text)
+        self.assertIn("+  gis_page_set_complete (GIS_PAGE (page), FALSE);", text)
+        # ... and None (or Skip) puts the empty default back.
+        self.assertIn("+    g_settings_reset (page->shell_settings, DEFAULT_AGENT_KEY);", text)
+        # Written only where Tuna Desktop's schema has the key.
+        self.assertIn('+  if (schema == NULL || !g_settings_schema_has_key (schema, DEFAULT_AGENT_KEY))', text)
+
+    def test_the_page_is_first_login_only_and_needs_omp(self) -> None:
+        text = self.patch_text()
+        self.assertIn("+  PAGE (ai_assistant, FALSE),", text)
+        self.assertIn('+    if (!is_new_user && !g_strv_contains (existing_user_pages, page_data->page_id))', text)
+        self.assertIn("+  if (gis_driver_get_mode (driver) != GIS_DRIVER_MODE_EXISTING_USER ||", text)
+        self.assertIn('+  g_autofree char *omp = g_find_program_in_path ("omp");', text)
+        # Registry ids shared with Tuna Desktop and Compass.
+        for agent_id in ("agents", "claude-desktop", "codex-desktop", "antigravity", "omp", "claude",
+                         "codex", "gemini", "opencode", "copilot", "agy", "crush", "grok", "pi"):
+            self.assertIn(f'+  {{ "{agent_id}", ', text)
+        # The sign-in drives omp's RPC mode without a session or extensions.
+        self.assertIn('+                                           "--mode", "rpc",', text)
+        self.assertIn('+                                           "--no-session",', text)
+        self.assertIn('+                                           "--no-extensions",', text)
+
+    def test_the_live_user_is_not_offered_the_page(self) -> None:
+        installer = (ROOT / "elements/iso/installer.bst").read_text()
+        self.assertIn('echo yes >"$home/.config/gnome-initial-setup-ai-assistant-done"', installer)
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")

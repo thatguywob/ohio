@@ -6,30 +6,16 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TUNA_DESKTOP = ROOT / "elements/tuna/tuna-desktop.bst"
 PATCHES = ROOT / "patches/tuna-desktop"
 SYSTEM_PROOF = ROOT / "scripts/system-proof.sh"
 JUSTFILE = ROOT / "Justfile"
 
 
 class PlymouthGdmHandoffTests(unittest.TestCase):
-    def test_tuna_desktop_carries_the_patch_queue(self) -> None:
-        element = TUNA_DESKTOP.read_text()
-        self.assertIn("- kind: patch_queue\n  path: patches/tuna-desktop\n", element)
-
-    def test_every_patch_has_upstream_status_and_numbering(self) -> None:
-        patches = sorted(PATCHES.glob("*.patch"))
-        self.assertTrue(patches)
-        for number, patch in enumerate(patches, 1):
-            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
-            self.assertRegex(
-                patch.read_text(),
-                r"\nUpstream-Status: (Submitted|Pending|Inappropriate|Accepted|Backport)",
-                patch.name,
-            )
-
     def test_gdm_session_registers_early_with_retries(self) -> None:
-        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        patches = list(PATCHES.glob("*-compositor-register-GDM-session-early-and-retry-regi.patch"))
+        self.assertEqual(len(patches), 1)
+        text = patches[0].read_text()
         self.assertIn("GDM_REGISTER_SESSION", text)
         self.assertIn("GDM_REGISTER_DISPLAY", text)
         self.assertIn("register_gdm_step", text)

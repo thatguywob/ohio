@@ -4,9 +4,16 @@
 # Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
 # package recipe, packaging/arch/PKGBUILD `package()`.
 #
-# Ohio carries a patch in patches/tuna-desktop/ to register the GDM session
-# before waiting for the shell so Plymouth can quit promptly after autologin
-# (tuna-os/ohio#152).
+# Ohio carries patches in patches/tuna-desktop/:
+# - 0001 migrates GNOME's enabled-extensions before connecting the settings
+#   watch or calling reload() so migrated-off defaults never launch and fail
+#   with BrokenPipe (tuna-os/ohio#183).
+# - 0002 replays dimming after the owned connector resumes scanout
+#   (tuna-os/ohio#191).
+# - 0003 registers the GDM session before waiting for the shell so Plymouth
+#   can quit promptly after autologin (tuna-os/ohio#152).
+# Drop each once tuna-os/tuna-desktop ships the fix.
+
 kind: manual
 
 sources:
