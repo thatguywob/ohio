@@ -78,6 +78,26 @@ class FlatpakPreinstallTests(unittest.TestCase):
         status, _ = self.run_condition(255)
         self.assertEqual(status, 255)
 
+    def test_archive_extraction_uses_a_locale_every_runtime_has(self) -> None:
+        # bsdtar in FlatPark's apply_extra inherits this service's locale
+        # (tuna-os/ohio#189); scope C.UTF-8 to the service, not the desktop.
+        dropin = CONDITION.with_name("archive-locale.conf")
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=LC_ALL=C.UTF-8"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("flatpak-preinstall.service.d/archive-locale.conf", element)
+
+
+    def test_system_helper_skips_revokefs_for_sandboxed_stores(self) -> None:
+        # Bazaar's sandboxed revokefs-fuse mount fails on the host and
+        # Flatpak falls back to a copying pull anyway (tuna-os/ohio#161).
+        dropin = ROOT / "files/service-overrides/flatpak-system-helper.service.d/no-revokefs.conf"
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=FLATPAK_DISABLE_REVOKEFS=1"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("/usr/lib/systemd/system/flatpak-system-helper.service.d/no-revokefs.conf", element)
 
 class DesktopDefaultsTests(unittest.TestCase):
     def enabled_extensions(self) -> list[str]:
