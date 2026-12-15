@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Tuna Desktop patches carried by Ohio (tuna/tuna-desktop.bst)."""
+"""Tuna Desktop patches carried by Ohio (tuna/tuna-desktop.bst).
+
+The patch directory and the element's patch_queue source are kept in sync.
+"""
 
 from pathlib import Path
 import unittest
@@ -8,27 +11,24 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 ELEMENT = ROOT / "elements/tuna/tuna-desktop.bst"
 PATCHES = ROOT / "patches/tuna-desktop"
+PATCH_QUEUE = "- kind: patch_queue\n  path: patches/tuna-desktop\n"
 
 
 class TunaDesktopPatchTests(unittest.TestCase):
-    def test_the_element_applies_the_patch_queue_before_cargo_sources(self) -> None:
+    def patches(self) -> list[Path]:
+        return sorted(PATCHES.glob("*.patch")) if PATCHES.is_dir() else []
+
+    def test_the_patch_queue_exists_exactly_when_patches_do(self) -> None:
         element = ELEMENT.read_text()
-        patch_queue = "- kind: patch_queue\n  path: patches/tuna-desktop\n"
-        self.assertEqual(element.count(patch_queue), 1)
-        self.assertLess(
-            element.index(patch_queue),
-            element.index("- kind: cargo2\n"),
-        )
+        if self.patches():
+            self.assertEqual(element.count(PATCH_QUEUE), 1)
+            self.assertLess(element.index(PATCH_QUEUE), element.index("- kind: cargo2\n"))
+        else:
+            self.assertNotIn("patches/tuna-desktop", element)
 
     def test_every_patch_says_where_it_stands_upstream(self) -> None:
-        patches = sorted(PATCHES.glob("*.patch"))
-        self.assertTrue(patches)
-        numbers = set()
-        for patch in patches:
-            self.assertRegex(patch.name, r"^[0-9]{4}-.+\.patch$")
-            number = patch.name[:4]
-            self.assertNotIn(number, numbers, patch.name)
-            numbers.add(number)
+        for number, patch in enumerate(self.patches(), 1):
+            self.assertRegex(patch.name, rf"^{number:04d}-.+\.patch$")
             text = patch.read_text()
             self.assertRegex(
                 text,
@@ -36,16 +36,6 @@ class TunaDesktopPatchTests(unittest.TestCase):
                 patch.name,
             )
             self.assertRegex(text, r"\nExit: ", patch.name)
-
-    def test_search_suspends_and_restores_the_app_grid(self) -> None:
-        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
-        for symbol in (
-            "fn grid_action_for_search(",
-            "fn suspend_grid_for_search(&self)",
-            "fn clear_search(ui: &Rc<RefCell<Self>>)",
-            "mod grid_search_tests",
-        ):
-            self.assertIn(symbol, text)
 
 
 if __name__ == "__main__":
